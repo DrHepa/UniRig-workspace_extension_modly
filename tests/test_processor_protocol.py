@@ -1422,6 +1422,45 @@ class PipelineGuardrailTests(unittest.TestCase):
         self.assertIn("stderr_tail=warning from runtime", public_message)
         self.assertIn("blender_returncode=0", public_message)
 
+    def test_run_command_distinguishes_cuda_oom_from_generic_missing_output(self) -> None:
+        # Vendored UniRig's predict_step swallows model-inference exceptions (see
+        # ARSystem/SkinSystem in vendor/unirig/src/system/*.py: a bare except returns
+        # an empty prediction list instead of raising). A CUDA OOM during generation
+        # lands here: Lightning still exits 0 with nothing written. That used to be
+        # reported identically to any other missing-output case, hiding a real,
+        # actionable cause (another GPU tenant holding VRAM) inside a stdout tail an
+        # operator has to go dig for.
+        output_path = self.temp_dir / "missing-output.bin"
+        result = subprocess.CompletedProcess(
+            args=["fake"],
+            returncode=0,
+            stdout=(
+                "Predicting DataLoader 0:   0%|          | 0/1 [00:00<?, ?it/s]"
+                "CUDA out of memory. Tried to allocate 128.00 MiB. GPU 0 has a total "
+                "capacity of 31.36 GiB of which 158.94 MiB is free."
+            ),
+            stderr="",
+        )
+
+        with mock.patch("unirig_ext.pipeline.subprocess.run", return_value=result):
+            with self.assertRaises(pipeline.PipelineError) as ctx:
+                pipeline._run_command(
+                    ["fake"],
+                    cwd=self.temp_dir,
+                    context=self.context,
+                    success_path=output_path,
+                    run_dir=self.run_dir,
+                    stage_name="skeleton",
+                    log_stage_name="skeleton",
+                )
+
+        self._assert_wrapper_stage_public_error_contract(
+            ctx.exception, stage_name="skeleton", error_code="expected-output-missing-cuda-oom"
+        )
+        public_message = pipeline.public_error_message(ctx.exception)
+        self.assertIn(f"expected_output={output_path}", public_message)
+        self.assertIn("CUDA out of memory", public_message)
+
     def test_run_command_tolerates_windows_native_access_violation_for_extract_prepare_when_output_exists(self) -> None:
         output_path = self.temp_dir / "skeleton_npz" / "input" / pipeline.SKIN_DATA_NAME
         output_path.parent.mkdir(parents=True, exist_ok=True)

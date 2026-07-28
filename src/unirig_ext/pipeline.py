@@ -907,8 +907,26 @@ def _wrapper_stage_error_code(
     if _is_windows_native_access_violation(result=result, context=context):
         return "windows-native-access-violation"
     if result.returncode == 0 and not success_path.exists():
+        if _indicates_cuda_oom(result):
+            return "expected-output-missing-cuda-oom"
         return "expected-output-missing"
     return "stage-failed"
+
+
+# Vendored UniRig's ARSystem/SkinSystem.predict_step wraps model inference in a bare
+# except Exception as e: print(str(e)); return []. A CUDA OOM during generation is
+# swallowed there: Lightning still reports a clean exit (returncode 0) with zero
+# predictions, so the writer callback never runs and no output file is produced. The
+# resulting failure is otherwise indistinguishable from "expected-output-missing" for
+# any unrelated reason, even though the real cause (another GPU tenant contending for
+# VRAM) is already sitting in the captured stdout/stderr tail and is not ours to fix.
+CUDA_OOM_MARKER = "CUDA out of memory"
+
+
+def _indicates_cuda_oom(result: subprocess.CompletedProcess[str]) -> bool:
+    return CUDA_OOM_MARKER in _subprocess_stream_text(result.stdout) or CUDA_OOM_MARKER in _subprocess_stream_text(
+        result.stderr
+    )
 
 
 def _write_stage_log(
