@@ -1500,6 +1500,60 @@ class PipelineGuardrailTests(unittest.TestCase):
         self._assert_wrapper_stage_public_error_contract(ctx.exception, stage_name="extract-prepare", error_code="windows-native-access-violation")
         self.assertIn("stderr_tail=native crash before write", pipeline.public_error_message(ctx.exception))
 
+    def test_run_command_tolerates_linux_native_crash_for_extract_prepare_when_output_exists(self) -> None:
+        output_path = self.temp_dir / "skeleton_npz" / "input" / pipeline.SKIN_DATA_NAME
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"ready")
+        result = subprocess.CompletedProcess(
+            args=["fake"],
+            returncode=-11,
+            stdout=f"save to: {output_path}\n",
+            stderr="native crash after write",
+        )
+
+        with mock.patch("unirig_ext.pipeline.subprocess.run", return_value=result):
+            pipeline._run_command(
+                ["fake"],
+                cwd=self.temp_dir,
+                context=self.context,
+                success_path=output_path,
+                run_dir=self.run_dir,
+                stage_name="extract-prepare",
+                log_stage_name="extract-prepare",
+            )
+
+        log_path = self._stage_log_path("extract-prepare")
+        self.assertTrue(log_path.exists())
+        log_text = log_path.read_text(encoding="utf-8")
+        self.assertIn("native crash after write", log_text)
+        self.assertIn(f"save to: {output_path}", log_text)
+        self.assertIn("tolerated_linux_native_crash: true", log_text)
+
+    def test_run_command_still_fails_for_linux_native_crash_without_output(self) -> None:
+        output_path = self.temp_dir / "skeleton_npz" / "missing" / pipeline.SKIN_DATA_NAME
+        result = subprocess.CompletedProcess(args=["fake"], returncode=-11, stdout="", stderr="native crash before write")
+
+        with mock.patch("unirig_ext.pipeline.subprocess.run", return_value=result):
+            with self.assertRaises(pipeline.PipelineError) as ctx:
+                pipeline._run_command(
+                    ["fake"],
+                    cwd=self.temp_dir,
+                    context=self.context,
+                    success_path=output_path,
+                    run_dir=self.run_dir,
+                    stage_name="extract-prepare",
+                    log_stage_name="extract-prepare",
+                )
+
+        log_path = self._stage_log_path("extract-prepare")
+        self.assertTrue(log_path.exists())
+        self.assertIn("-11", str(ctx.exception))
+        self.assertIn(str(output_path), str(ctx.exception))
+        self.assertIn(str(log_path), str(ctx.exception))
+        self.assertIn("tolerated_linux_native_crash: false", log_path.read_text(encoding="utf-8"))
+        self._assert_wrapper_stage_public_error_contract(ctx.exception, stage_name="extract-prepare", error_code="linux-native-crash")
+        self.assertIn("stderr_tail=native crash before write", pipeline.public_error_message(ctx.exception))
+
     def test_run_command_uses_windows_runtime_dll_path_shim(self) -> None:
         context = self._context(host_os="windows")
         torch_lib = context.venv_dir / "Lib" / "site-packages" / "torch" / "lib"

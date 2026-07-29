@@ -46,6 +46,10 @@ EXTRACT_CONFIG = "configs/data/quick_inference.yaml"
 EXTRACT_FACES_TARGET_COUNT = 50000
 PIPELINE_PUBLIC_ERROR = "UniRig processing failed. Inspect extension runtime logs for details."
 WINDOWS_NATIVE_ACCESS_VIOLATION_CODES = {3221225477, -1073741819}
+# Blender (bpy) is known to segfault during interpreter teardown on Linux too,
+# after it has already written its output successfully. SIGSEGV surfaces here
+# as a negative subprocess returncode (-11).
+LINUX_NATIVE_CRASH_CODES = {-11}
 RUNTIME_STAGE_TOKEN = "run-processor"
 WRAPPER_RUNTIME_BOUNDARY_OWNER = "wrapper-venv-python"
 BLENDER_SUBPROCESS_TIMEOUT_SECONDS = 1800
@@ -850,6 +854,11 @@ def _run_command(
         context=context,
         success_path=success_path,
     )
+    tolerated_linux_crash = _should_tolerate_linux_native_crash(
+        result=result,
+        context=context,
+        success_path=success_path,
+    )
     log_path = _write_stage_log(
         command=command,
         cwd=cwd,
@@ -858,8 +867,9 @@ def _run_command(
         stage_name=log_stage_name or stage_name,
         success_path=success_path,
         tolerated_windows_crash=tolerated_windows_crash,
+        tolerated_linux_crash=tolerated_linux_crash,
     )
-    if (result.returncode == 0 or tolerated_windows_crash) and success_path.exists():
+    if (result.returncode == 0 or tolerated_windows_crash or tolerated_linux_crash) and success_path.exists():
         return
     detail = _tail_summary(result)
     error_code = _wrapper_stage_error_code(result=result, context=context, success_path=success_path)
@@ -916,6 +926,8 @@ def _wrapper_stage_error_code(
 ) -> str:
     if _is_windows_native_access_violation(result=result, context=context):
         return "windows-native-access-violation"
+    if _is_linux_native_crash(result=result, context=context):
+        return "linux-native-crash"
     if result.returncode == 0 and not success_path.exists():
         return "expected-output-missing"
     return "stage-failed"
@@ -930,6 +942,7 @@ def _write_stage_log(
     stage_name: str,
     success_path: Path,
     tolerated_windows_crash: bool,
+    tolerated_linux_crash: bool = False,
 ) -> Path:
     log_path = _stage_log_path(run_dir=run_dir, stage_name=stage_name)
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -942,6 +955,7 @@ def _write_stage_log(
                 f"returncode: {result.returncode}",
                 f"success_path: {success_path}",
                 f"tolerated_windows_native_access_violation: {'true' if tolerated_windows_crash else 'false'}",
+                f"tolerated_linux_native_crash: {'true' if tolerated_linux_crash else 'false'}",
                 "=== stdout ===",
                 result.stdout or "",
                 "=== stderr ===",
@@ -969,6 +983,23 @@ def _is_windows_native_access_violation(*, result: subprocess.CompletedProcess[s
     host = context.platform_policy.get("host") if isinstance(context.platform_policy, dict) else None
     host_os = str((host or {}).get("os") or "").strip().lower()
     return host_os == "windows" and result.returncode in WINDOWS_NATIVE_ACCESS_VIOLATION_CODES
+
+
+def _should_tolerate_linux_native_crash(
+    *,
+    result: subprocess.CompletedProcess[str],
+    context: RuntimeContext | None,
+    success_path: Path,
+) -> bool:
+    return _is_linux_native_crash(result=result, context=context) and success_path.exists()
+
+
+def _is_linux_native_crash(*, result: subprocess.CompletedProcess[str], context: RuntimeContext | None) -> bool:
+    if context is None:
+        return False
+    host = context.platform_policy.get("host") if isinstance(context.platform_policy, dict) else None
+    host_os = str((host or {}).get("os") or "").strip().lower()
+    return host_os == "linux" and result.returncode in LINUX_NATIVE_CRASH_CODES
 
 
 def _stage_log_path(*, run_dir: Path, stage_name: str) -> Path:
