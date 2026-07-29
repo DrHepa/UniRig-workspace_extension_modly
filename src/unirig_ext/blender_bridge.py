@@ -646,7 +646,13 @@ def _actual_extract_output_for_payload(payload: dict) -> Path:
 
     source_stem = source_path.with_suffix("")
     if source_path.is_absolute():
-        return source_stem / "raw_data.npz"
+        nested = source_stem / "raw_data.npz"
+        # Newer UniRig writes the npz beside the input instead of in a folder
+        # named after it; accept either layout.
+        flat = source_path.parent / "raw_data.npz"
+        if not nested.exists() and flat.exists():
+            return flat
+        return nested
     return output_dir / source_stem / "raw_data.npz"
 
 

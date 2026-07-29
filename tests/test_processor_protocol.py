@@ -2454,6 +2454,31 @@ class BlenderBridgeTests(unittest.TestCase):
             Path("/tmp/run-1/prepared/raw_data.npz"),
         )
 
+    def test_actual_extract_output_for_payload_falls_back_to_flat_layout_when_nested_is_absent(self) -> None:
+        temp_dir = Path(tempfile.mkdtemp(prefix="unirig-bridge-flat-layout-"))
+        self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
+        source_path = temp_dir / "prepared.glb"
+        source_path.write_bytes(b"mesh")
+        # Newer UniRig writes raw_data.npz beside the input (flat) instead of
+        # in a same-named subfolder (nested). Only the flat file exists here.
+        flat_output = temp_dir / "raw_data.npz"
+        flat_output.write_bytes(b"npz")
+        payload = blender_bridge.build_stage_payload(
+            stage="extract-prepare",
+            run_dir=temp_dir,
+            source_path=source_path,
+            output_dir=temp_dir / "skeleton_npz",
+            output_path=temp_dir / "skeleton_npz" / "prepared" / "raw_data.npz",
+            require_suffix=pipeline.MERGE_REQUIRE_SUFFIX,
+            seed=17,
+            extract_token="modly_extract_run-1",
+        )
+
+        self.assertEqual(
+            blender_bridge._actual_extract_output_for_payload(payload),
+            flat_output,
+        )
+
     def test_run_stage_module_copies_extract_output_into_wrapper_expected_location(self) -> None:
         temp_dir = Path(tempfile.mkdtemp(prefix="unirig-bridge-extract-contract-"))
         self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
